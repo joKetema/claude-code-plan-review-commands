@@ -1,0 +1,19 @@
+== captured: 2026-12-18T08:17:26Z
+== git log --oneline --decorate
+93be7c6 (HEAD -> main) docs(review): fd031e5
+fd031e5 feat: monthly budgets per category with over-budget warnings
+18bfe0f docs(plan): category-monthly-budgets
+073a5ca chore: add starter kit slash commands
+367f384 (tag: v0.1.0) Initial commit: Expensely 0.1.0
+
+== git status --short
+
+== git diff HEAD (committed + working tree, text files)
+
+== untracked files
+
+== python -m unittest discover -s tests -t .
+----------------------------------------------------------------------
+Ran 54 tests in 0.043s
+
+OK

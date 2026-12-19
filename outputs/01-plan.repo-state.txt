@@ -1,0 +1,241 @@
+== captured: 2026-12-18T08:09:31Z
+== git log --oneline --decorate
+18bfe0f (HEAD -> main) docs(plan): category-monthly-budgets
+073a5ca chore: add starter kit slash commands
+367f384 (tag: v0.1.0) Initial commit: Expensely 0.1.0
+
+== git status --short
+
+== git diff 073a5ca (committed + working tree, text files)
+diff --git a/docs/plans/category-monthly-budgets.md b/docs/plans/category-monthly-budgets.md
+new file mode 100644
+index 0000000..c115113
+--- /dev/null
++++ b/docs/plans/category-monthly-budgets.md
+@@ -0,0 +1,218 @@
++# Plan: monthly budgets per category
++
++## Goal
++Let a user set a monthly spending limit for a category with `expensely budget food 300`, and have
++`expensely summary --by category` warn when that category's spending in a month goes over its limit.
++
++## Out of scope
++- Warnings on `summary --by month`, `list` or `add`. Only `summary --by category` warns, as asked.
++- Different budgets for different months, rollover of unspent budget, or budgets in other currencies.
++- Fixing the existing `by_month` grouping, which merges the same month across years (see Risks).
++- Fixing the existing crashes on a malformed expenses CSV or on huge amounts, beyond what the shared
++  amount helper fixes for free (see Security notes). Each deserves its own `/bugfix`.
++- Adding budgets to `export`. The export stays expenses only.
++
++## Assumptions and decisions
++1. **Budgets live in a sidecar file, `<stem>.budgets.csv`, next to the `--file` CSV** (for
++   `expenses.csv` that is `expenses.budgets.csv`). Changing the expenses CSV schema would break every
++   existing file; a sidecar keeps `--file` and `EXPENSELY_FILE` the only knobs a user needs.
++2. **"Monthly" means one calendar month. Warnings compare a budget with spending in a single month:
++   the month given by a new `summary --month YYYY-MM` option, or the current month when it is left
++   out.** A budget is per month, so comparing it with all-time totals would make no sense.
++3. **When `--month` is given, the category totals are filtered to that month too; without it the totals
++   stay all-time, exactly as today.** Existing output must not change for users who never set a budget.
++4. **Each warning names the month it is about** (`warning: food is over its 2026-12 budget: spent
++   320.00 of 300.00`), so the all-time totals and the current-month warning can't be confused.
++5. **Warnings go to stderr and the exit code stays 0.** Stdout stays clean for anyone piping the
++   totals; being over budget is information, not a failure.
++6. **Over means strictly greater than.** Spending exactly the budget is on budget.
++7. **Budget amounts must be positive, like expense amounts; `budget <category> --clear` removes one.**
++   Zero as "remove" is a hidden meaning; an explicit flag is clearer and easier to test.
++8. **`budget` with no arguments lists the budgets set.** Without it a user has no way to see what is
++   set except opening the file. It is small and read-only.
++9. **Validation goes in `models.py` as `Budget.from_strings`, sharing extracted helpers with
++   `Expense.from_strings`.** CLAUDE.md puts all validation in `Expense.from_strings`; a budget is not an
++   expense, so the closest honest reading is "all validation in `models.py`, one set of rules for
++   amounts and categories". Flagging this so the rule can be reworded if you disagree.
++10. **Categories are matched after the same normalisation as expenses (strip, lower-case).** `Food` and
++    `food` must hit the same budget.
++11. **If the budgets file holds the same category twice (only possible by hand-editing), the last row
++    wins.** `save_budgets` writes a dict so it can never produce duplicates; failing on a hand edit
++    would block every `summary`.
++12. **`main` gains a keyword-only `today: date | None = None` argument.** Tests need a fixed "current
++    month"; injecting it keeps `report` pure and avoids patching `datetime`.
++
++## Changes
++
++### `expensely/models.py`
++- Extract `_parse_amount(text: str) -> Decimal` from `Expense.from_strings`: same rules (finite,
++  positive, quantized to 0.01), and it also catches `decimal.InvalidOperation` raised by `quantize`
++  for very large values, turning it into `ValidationError` instead of a traceback.
++- Add `MAX_AMOUNT = Decimal("1000000000")` (one billion) and reject amounts above it in
++  `_parse_amount`, so a typo can't create a budget that quantize can't hold.
++- Extract `_parse_category(text: str) -> str` (strip, lower-case, required).
++- `Expense.from_strings` calls both helpers; its behaviour and error messages stay the same apart from
++  the new upper limit.
++- New frozen dataclass `Budget(category: str, amount: Decimal)` with
++  `Budget.from_strings(category: str, amount: str) -> Budget`.
++- New `parse_month(text: str) -> tuple[int, int]`: accepts exactly `YYYY-MM` with month 01–12, raises
++  `ValidationError` otherwise.
++
++### `expensely/store.py`
++- Extract the body of `save` into `_atomic_write_csv(path: Path, fields: list[str], rows: list[dict[str, str]], prefix: str) -> None`
++  so expenses and budgets share one tested atomic writer. `save` keeps its signature.
++- New `budget_path(expenses_path: Path) -> Path`: `expenses_path.with_name(expenses_path.stem + ".budgets.csv")`.
++- New `load_budgets(path: Path) -> dict[str, Decimal]`: missing file gives `{}`; each row goes through
++  `Budget.from_strings`; last duplicate wins; a missing column or short row raises `ValidationError`
++  (not `KeyError`/`AttributeError`).
++- New `save_budgets(path: Path, budgets: dict[str, Decimal]) -> None`: atomic, rows sorted by category,
++  header `category,amount`.
++
++### `expensely/report.py`
++- New `by_category_in_month(expenses: list[Expense], year: int, month: int) -> dict[str, Decimal]`:
++  like `by_category` but only expenses in that calendar month (year and month both checked).
++- New `over_budget(spent: dict[str, Decimal], budgets: dict[str, Decimal]) -> list[tuple[str, Decimal, Decimal]]`:
++  `(category, spent, budget)` for each category where spent > budget, sorted by category. Categories
++  with a budget but no spending, or spending but no budget, never appear.
++
++### `expensely/cli.py`
++- New subcommand `budget [category] [amount] [--clear]`:
++  - no arguments: print each budget as `{category:<12} {amount:>10}`, or `no budgets set`.
++  - `category amount`: validate with `Budget.from_strings`, save, print `budget set`.
++  - `category --clear`: remove it, save, print `budget cleared` (or `no budget for <category>`,
++    exit 0, file untouched).
++  - amount together with `--clear`, or amount with no category: error, exit 2.
++  - Validation errors print `error: ...` to stderr, exit 2, and write nothing.
++- `summary` gains `--month YYYY-MM` (only meaningful with `--by category`; with `--by month` it is an
++  error, exit 2, so nobody assumes it filtered).
++- For `--by category`: compute totals (filtered if `--month`), print as today, then load budgets and
++  print one stderr warning per `over_budget` row for the chosen month.
++- `main(argv: list[str] | None = None, *, today: date | None = None) -> int`.
++- Catch `ValidationError` from `load_budgets` and print `error: budgets file: ...`, exit 2, instead of a
++  traceback. (The same handling for `store.load` is left to a separate `/bugfix`, see Out of scope.)
++- Expenses are only loaded for commands that need them; `budget` does not touch the expenses file.
++
++### `.gitignore`
++- Add `expenses.budgets.csv` next to `expenses.csv`, so the default budgets file is not committed.
++
++### `README.md`
++- Add `budget` and `summary --month` examples.
++
++### `CHANGELOG.md`
++- Under `[Unreleased]` → `### Added`: the `budget` command, `summary --month`, over-budget warnings.
++  Under `### Fixed`: very large amounts now give a validation error instead of a crash.
++
++## Test plan
++Write each test first and watch it fail before the code that makes it pass.
++
++### `tests/test_models.py`
++- `BudgetFromStringsTest.test_valid_input_is_normalised` — `" Food "`, `"300"` → `food`, `Decimal("300.00")`.
++- `BudgetFromStringsTest.test_rejects_bad_amounts` — subtests: `"0"`, `"-1"`, `"abc"`, `"NaN"`,
++  `"Infinity"`, `""`, `"1e30"`, `"1000000000.01"`.
++- `BudgetFromStringsTest.test_accepts_max_amount` — `"1000000000"` is allowed (boundary).
++- `BudgetFromStringsTest.test_rejects_empty_category` — `"   "`.
++- `ExpenseFromStringsTest.test_huge_amount_is_validation_error` — `"1e30"` raises `ValidationError`, not
++  `InvalidOperation` (fails today).
++- `ParseMonthTest.test_valid` — `"2026-12"` → `(2026, 12)`.
++- `ParseMonthTest.test_rejects_bad_months` — subtests: `"2026-13"`, `"2026-00"`, `"2026-1"`, `"12-2026"`,
++  `"2026/12"`, `""`, `"2026-12-01"`.
++
++### `tests/test_store.py`
++- `test_budget_path_is_sidecar` — `/x/expenses.csv` → `/x/expenses.budgets.csv`.
++- `test_missing_budgets_file_loads_as_empty`.
++- `test_budgets_round_trip` — two categories saved and loaded back equal.
++- `test_save_budgets_leaves_no_temp_files`.
++- `test_save_budgets_empty_dict_writes_header_only`.
++- `test_load_budgets_duplicate_category_last_wins`.
++- `test_load_budgets_bad_row_raises_validation_error` — subtests: negative amount, missing `amount`
++  column, short row.
++- `test_load_budgets_normalises_category_case` — hand-written `Food,10` loads as `food`.
++- Existing `test_round_trip` and `test_save_leaves_no_temp_files` must still pass after the writer
++  extraction.
++
++### `tests/test_report.py`
++- `test_by_category_in_month_filters_by_year_and_month` — same month in two years: only the asked year
++  counts.
++- `test_by_category_in_month_empty` — no expenses → `{}`.
++- `test_over_budget_strictly_greater` — spent 100.00 vs budget 100.00 is not listed; 100.01 is.
++- `test_over_budget_ignores_unmatched` — budget with no spending, spending with no budget: `[]`.
++- `test_over_budget_sorted_and_multiple` — two categories over, returned in name order.
++- `test_over_budget_very_large_values` — 999999999.99 spent vs 1000000000 budget: not over.
++
++### `tests/test_cli.py`
++- `test_budget_set_then_list` — `budget food 300` exits 0, `budget` lists `food` and `300.00`.
++- `test_budget_overwrites_existing` — setting twice keeps one row with the newer amount.
++- `test_budget_invalid_amount_returns_2_and_writes_nothing` — `budget food -5`; no budgets file created.
++- `test_budget_clear` — set then `--clear`; `budget` then prints `no budgets set`.
++- `test_budget_clear_missing_category_is_harmless` — exit 0, file not created.
++- `test_budget_clear_with_amount_is_error` — exit 2.
++- `test_budget_list_when_none` — prints `no budgets set`.
++- `test_summary_warns_when_over_budget` — budget 10, expense 12 in the `today` month: stderr has
++  `food` and the month; exit 0.
++- `test_summary_no_warning_at_exact_budget`.
++- `test_summary_ignores_other_months_for_warning` — overspend last month, `today` this month: no warning.
++- `test_summary_month_option_filters_totals_and_warnings` — `--month 2026-01` shows only January totals
++  and warns about January.
++- `test_summary_bad_month_returns_2`.
++- `test_summary_month_with_by_month_is_error`.
++- `test_summary_output_unchanged_without_budgets` — stdout identical to today's format, stderr empty.
++- `test_summary_corrupt_budgets_file_returns_2` — hand-written bad row: `error: budgets file`, no
++  traceback.
++- `test_budget_does_not_touch_expenses_file` — `budget food 1` with no expenses file leaves it absent.
++
++## Security notes
++- **Untrusted input.** Category and amount come from the command line and from a hand-editable CSV.
++  Both go through `Budget.from_strings`, which shares the expense rules. `--month` goes through
++  `parse_month`. Nothing else reads raw strings.
++- **Crash on huge numbers (existing, fixed here).** `Expense.from_strings("…", "1e30", …)` currently
++  raises an uncaught `decimal.InvalidOperation` from `quantize`. The shared `_parse_amount` catches it
++  and adds `MAX_AMOUNT`, so budgets and expenses both fail cleanly.
++- **Crash on malformed expenses CSV (existing, not fixed here).** A short row makes `store.load` raise
++  `AttributeError` and the CLI prints a traceback. `load_budgets` is written to avoid the same bug;
++  the expenses side needs its own `/bugfix`.
++- **Injection.** No shell, SQL or `eval`. The budgets CSV is written with `csv.DictWriter`, so commas
++  and quotes in a category are escaped. The budgets file is never exported, so this change adds no new
++  spreadsheet formula injection. Note that `export` already writes descriptions and categories starting
++  with `=`, `+`, `-` or `@` straight into a CSV meant for spreadsheets, an existing formula injection
++  risk worth its own fix.
++- **Terminal output.** Categories can contain control characters (nothing strips them today), so a
++  hand-edited CSV could put escape sequences into `list`, `summary` and the new warnings. Existing
++  behaviour, same for expenses; flagged for a follow-up that rejects control characters in
++  `_parse_category`.
++- **File paths.** The budgets path is derived from `--file`, which the user already controls; no new
++  path input is accepted. The atomic writer creates the temp file in the same directory and uses
++  `os.replace`, which replaces a symlink rather than writing through it.
++- **Secrets.** None involved.
++- **Data loss.** Budgets get the same atomic write as expenses. `budget` never rewrites the expenses
++  file. A failed validation writes nothing (tested). `--clear` on a missing category leaves the file
++  untouched.
++
++## Risks and rollback
++- **Writer refactor breaks expense saving.** The existing store tests cover round trip and temp-file
++  clean-up; run them right after the extraction, before any budget code.
++- **Summary output changes for existing users.** Guarded by
++  `test_summary_output_unchanged_without_budgets`; warnings only go to stderr.
++- **The new `MAX_AMOUNT` rejects an existing expenses file** holding an amount above one billion. Very
++  unlikely for this tool; it would show as a validation error on load. If it matters, raise the limit.
++- **"Current month" depends on the local clock and time zone.** Near midnight on the last day of a month
++  the warning may refer to the month you didn't expect; the month is printed in every warning so it is
++  visible.
++- **`by_month` merges years (existing).** Not touched, and the new code filters by year and month, so
++  it does not inherit the bug.
++- **How you'd notice:** the full suite, plus a manual run of the README examples.
++- **Rollback:** the change is additive. Revert the implementation commits with `git revert`; any
++  `*.budgets.csv` file left behind is ignored by the old code and can be deleted by hand.
++
++## Steps
++1. Add failing `test_huge_amount_is_validation_error`; extract `_parse_amount` and `_parse_category`,
++   catch `InvalidOperation`, add `MAX_AMOUNT`. All tests green.
++2. Add failing `Budget` and `parse_month` tests; implement `Budget.from_strings` and `parse_month`. Green.
++3. Extract `_atomic_write_csv` from `store.save` with no behaviour change; existing store tests green.
++4. Add failing budget store tests; implement `budget_path`, `load_budgets`, `save_budgets`. Green.
++5. Add failing report tests; implement `by_category_in_month` and `over_budget`. Green.
++6. Add failing CLI tests for `budget` (set, list, overwrite, clear, errors); implement the subcommand and
++   load expenses only when needed. Green.
++7. Add failing CLI tests for warnings and `--month`; add `today` to `main`, `--month`, and the warning
++   output. Green.
++8. Add `expenses.budgets.csv` to `.gitignore`, update `README.md`, add the `CHANGELOG.md` entries.
++9. Run the full suite and the README examples by hand against `/tmp/demo.csv`.
+
+== untracked files
+
+== python -m unittest discover -s tests -t .
+----------------------------------------------------------------------
+Ran 13 tests in 0.007s
+
+OK
