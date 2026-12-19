@@ -19,7 +19,7 @@ You don't need the paid kit to use anything in this repo.
 
 1. Copy `commands/plan.md` and `commands/review.md` to `.claude/commands/` in your repo.
 2. Copy `CLAUDE.md.template` to `CLAUDE.md` at your repo root and fill in every section, above all the test command.
-3. Open each command and edit its `allowed-tools` line for your stack. As shipped, its shell entries pre-approve only read-only git commands and the Python test runner, so Claude Code asks you before it commits or runs anything else. A Node project, for example, would swap the `python -m unittest` entries for its own test command.
+3. Open each command and edit its `allowed-tools` line for your stack. As shipped, its shell entries pre-approve only read-only git commands and the Python test runner. Anything else is not pre-approved, but whether Claude Code then asks you depends on your own permission settings, so check them. A Node project, for example, would swap the `python -m unittest` entries for its own test command.
 4. Try it on a branch:
 
 ```
