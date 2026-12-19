@@ -1,0 +1,47 @@
+# CLAUDE.md — <Project name>
+
+<!--
+How to use this template
+- Claude Code reads this file at the start of every session in this folder. Keep it short:
+  every line costs context on every run. Aim for under 80 lines.
+- Replace each <placeholder>. Delete any section that doesn't apply.
+- Write rules as plain instructions. Say why when the reason isn't obvious; Claude follows
+  a rule better when it knows what it protects.
+- The starter kit's slash commands read the "Commands", "Rules" and "Definition of done"
+  sections, so keep those headings.
+- Delete this comment block when you're done.
+-->
+
+## What this project is
+<One or two sentences: what it does and who uses it.>
+<Language, version, framework. What must never be added (e.g. "no new dependencies without asking").>
+
+## Commands
+- Run all tests: `<exact command>`
+- Run one test: `<exact command with an example>`
+- Run the app locally: `<exact command>`
+- Lint / format (if any): `<exact command>`
+
+## Layout
+- `<path>/` — <what lives here>
+- `<path>/` — <what lives here>
+- `docs/plans/`, `docs/reviews/` — written and committed by /plan and /review
+
+## Rules
+- <A rule about data correctness, e.g. "Money is Decimal, never float.">
+- <Where validation lives, e.g. "All input validation happens in X; other code trusts it.">
+- Every behaviour change ships with a test. Write the failing test first.
+- Treat every value from users, files, the network or the environment as untrusted.
+- Never put secrets in code, tests, logs or commit messages. Read them from <where>.
+- <Where the version number lives, e.g. "Version lives in A and B. Keep them equal.">
+- Main branch: `<main>`. Never push, publish, deploy or delete tags. A human does that.
+
+## Definition of done
+1. All tests pass with the command above.
+2. New behaviour has tests, including at least one bad-input case.
+3. `CHANGELOG.md` has an entry under `[Unreleased]`.
+4. <Anything else your team checks before merging.>
+
+## Things Claude gets wrong here
+<!-- Add a line each time you correct Claude on something project-specific. -->
+- <e.g. "Don't mock the database in integration tests; use the test container.">
