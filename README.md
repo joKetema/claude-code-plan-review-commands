@@ -1,4 +1,4 @@
-# Claude Code commands: /plan and /review (free sample)
+# Free Claude Code Slash Commands for Planning and Code Review
 
 Two Claude Code slash commands and a CLAUDE.md template, free to use. Each command's prompt was run once on a small demo repo, and the saved output of both runs is in `outputs/`, so you can read what they actually produced before you try them.
 
